@@ -13,7 +13,6 @@ namespace SolarWanderer
         float _stepTime;
         Vector3 _stepStartPos;
         float _lookAccum;
-        bool _infoOpened;
         bool _warpedMars;
         bool _done;
         float _bHold;
@@ -25,11 +24,11 @@ namespace SolarWanderer
             "② 推动左摇杆，让飞船移动起来。",
             "③ 推动右摇杆，调整飞船的朝向。",
             "④ 注视月球，按住右握把锁定目标。",
-            "⑤ 按住右扳机，向锁定目标冲刺接近。",
-            "⑥ 按 A 打开天体信息面板。",
-            "⑦ 按 B 关闭面板——信息随时可以再看。",
-            "⑧ 按右手 Menu 打开时间面板，试试「1 天/秒」。",
-            "⑨ 锁定火星，在信息面板中点击「跃迁」（或按 R）。",
+            "⑤ 推动左摇杆（或 W）向前，接近锁定的目标。",
+            "⑥ 目标信息会自动显示在座舱屏幕上，无需按键。",
+            "⑦ 靠近目标或完成扫描，可解锁质量、大气与知识卡。",
+            "⑧ 在主控台打开「时间控制」页，试试「1 天/秒」。",
+            "⑨ 锁定火星，在「天体信息」页点击「跃迁」（或按 R）。",
             "自由探索太阳系：锁定任意天体，靠近它，解锁知识卡。"
         };
 
@@ -65,7 +64,6 @@ namespace SolarWanderer
             Step = 0;
             _stepTime = 0f;
             _lookAccum = 0f;
-            _infoOpened = false;
             _warpedMars = false;
             _done = false;
             _doneTimer = 0f;
@@ -132,13 +130,14 @@ namespace SolarWanderer
                               targeting.Locked.DistanceInRadii(PlayerRig.Head.position) < 12f;
                     break;
                 case 5:
-                    if (UiState.InfoOpen) { _infoOpened = true; advance = true; }
+                    advance = _stepTime > 1.2f && targeting != null && targeting.Locked != null;
                     break;
                 case 6:
-                    advance = _infoOpened && !UiState.InfoOpen && _stepTime > 0.5f;
+                    advance = (targeting != null && targeting.Locked != null && targeting.Locked.Scanned) ||
+                              _stepTime > 8f;
                     break;
                 case 7:
-                    advance = UiState.WristOpen || (time != null && time.SpeedIndex >= 3);
+                    advance = time != null && time.SpeedIndex >= 3;
                     break;
                 case 8:
                     advance = _warpedMars;
@@ -165,7 +164,7 @@ namespace SolarWanderer
         }
     }
 
-    /// <summary>全局快捷键路由：A/B/X/Y/Menu 与面板开关。</summary>
+    /// <summary>全局快捷键路由：A/B/X/Y/Menu 与主控台分页切换。</summary>
     public class GameHotkeys : MonoBehaviour
     {
         void Update()
@@ -173,25 +172,14 @@ namespace SolarWanderer
             var input = PlayerInput.Instance;
             if (input == null) return;
 
-            if (input.MenuRightPressed) WristPanel.Instance?.Toggle();
-            if (input.MenuLeftPressed) MenuPanel.Instance?.Toggle();
+            if (input.MenuRightPressed) CockpitConsole.Instance?.NextTab();
+            if (input.MenuLeftPressed) CockpitConsole.Instance?.PrevTab();
 
             if (input.PrimaryLeftPressed) TimeService.Instance?.StepSpeed(-1);
             if (input.SecondaryLeftPressed) TimeService.Instance?.StepSpeed(1);
 
             if (input.LeftStickClickPressed) ShipController.Instance?.ToggleVerticalMode();
 
-            if (input.PrimaryRightPressed)
-            {
-                if (UiState.MenuOpen || UiState.WristOpen) return;
-                if (UiState.InfoOpen)
-                {
-                    InfoPanelController.Instance?.Close();
-                    return;
-                }
-                var body = TargetingSystem.Instance?.Locked ?? TargetingSystem.Instance?.Hovered;
-                if (body != null) InfoPanelController.Instance?.Open(body);
-            }
         }
     }
 }

@@ -42,7 +42,6 @@ namespace SolarWanderer
             SetupUi();
 
             CockpitBuilder.Build(PlayerRig.Root);
-            new GameObject("Console Navigator").AddComponent<ConsoleNavigator>();
 
             new GameObject("Audio Director").AddComponent<AudioDirector>();
             new GameObject("Tutorial").AddComponent<TutorialDirector>();
@@ -136,9 +135,7 @@ namespace SolarWanderer
         void SetupUi()
         {
             new GameObject("HUD").AddComponent<HudController>();
-            new GameObject("Info Panel").AddComponent<InfoPanelController>();
-            new GameObject("Wrist Panel").AddComponent<WristPanel>();
-            new GameObject("Menu Panel").AddComponent<MenuPanel>();
+            new GameObject("Cockpit Console").AddComponent<CockpitConsole>();
         }
     }
 }

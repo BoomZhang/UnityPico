@@ -17,6 +17,7 @@ namespace SolarWanderer
     /// 飞船飞行控制：自由飞行 / 锁定对齐 / 冲刺 / 微调 / 自动刹车 /
     /// 接近辅助 / 软碰撞 / 跃迁 / 自动环绕。
     /// </summary>
+    [DefaultExecutionOrder(20)]
     public class ShipController : MonoBehaviour
     {
         public static ShipController Instance { get; private set; }
@@ -35,6 +36,10 @@ namespace SolarWanderer
         public float AutoPilotProgress01 { get; private set; }
         public CelestialBody LockedBody => TargetingSystem.Instance != null ? TargetingSystem.Instance.Locked : null;
         public event Action<FlightState> StateChanged;
+
+        /// <summary>模拟器下头显位置被锁定到座位；此时渲染位姿与 Update 阶段的追踪位姿不同。</summary>
+        public bool SeatLocked => _emulatorHeadDrive && _headDriveReady;
+        public Vector3 SeatWorldPosition => transform.TransformPoint(_seatRootLocal);
 
         const float WarpChargeTime = 1.5f;
         const float WarpCooldown = 2f;
@@ -259,19 +264,17 @@ namespace SolarWanderer
                 return;
             }
 
-            if (!input.FlightBlocked)
-            {
-                HandleRotation(input, dt);
-                HandleMovement(input, dt);
-            }
-            else
+            // 点击屏幕按钮时只做操作，不让飞船响应飞行输入
+            if (input.FlightSuppressed)
             {
                 Throttle = 0f;
                 _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 40f * dt);
             }
-
-            if (!input.FlightBlocked)
+            else
             {
+                HandleRotation(input, dt);
+                HandleMovement(input, dt);
+
                 Vector3 prev = transform.position;
                 Vector3 next = prev + _velocity * dt;
                 if (ResolveCollisions(prev, next, out Vector3 corrected))
@@ -419,7 +422,6 @@ namespace SolarWanderer
         {
             var target = LockedBody;
             if (target == null) return;
-            InfoPanelController.Instance?.Close();
             Vector3 offset = transform.position - target.transform.position;
             _autoTarget = target;
             _orbitRadius = offset.magnitude;
@@ -444,7 +446,6 @@ namespace SolarWanderer
             }
 
             TargetingSystem.Instance?.SetLocked(body);
-            InfoPanelController.Instance?.Close();
             TimeService.Instance?.LimitSpeed(2, "自动导航中");
 
             if (HudController.Instance != null)
@@ -497,7 +498,6 @@ namespace SolarWanderer
             AutoPilotProgress01 = 0f;
 
             TargetingSystem.Instance?.SetLocked(null);
-            InfoPanelController.Instance?.Close();
             TimeService.Instance?.LimitSpeed(2, "全览视角");
             SetState(FlightState.AutoPilot);
             GameEvents.ShowToast("自动导航：太阳系全览视角", 2.6f);
@@ -627,7 +627,6 @@ namespace SolarWanderer
             if (look.sqrMagnitude > 0.001f)
                 transform.rotation = Quaternion.LookRotation(look.normalized, Vector3.up);
 
-            InfoPanelController.Instance?.Close();
             SetState(FlightState.AutoOrbit);
         }
 

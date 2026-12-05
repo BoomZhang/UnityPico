@@ -310,17 +310,19 @@ namespace SolarWanderer
             var text = Text(go.transform, label, fontSize, TextMain, TextAlignmentOptions.Center, size, Vector2.zero);
             text.raycastTarget = false;
 
-            go.AddComponent<SolarUiButton>();
-            return btn;
-        }
+            // 视线驻留进度条：位于按钮底部，点击前逐渐充满
+            var track = Image(go.transform, WhiteSprite, new Color(0.35f, 0.92f, 1f, 0.12f),
+                new Vector2(size.x - 16f, 4f), new Vector2(0f, -size.y * 0.5f + 6f));
+            var fill = Image(track.transform, WhiteSprite, Accent, new Vector2(size.x - 16f, 4f), Vector2.zero);
+            fill.type = UnityEngine.UI.Image.Type.Filled;
+            fill.fillMethod = UnityEngine.UI.Image.FillMethod.Horizontal;
+            fill.fillAmount = 0f;
+            track.gameObject.SetActive(false);
 
-        public static void SetVisible(CanvasGroup group, bool visible)
-        {
-            if (group == null) return;
-            group.alpha = visible ? 1f : 0f;
-            group.interactable = visible;
-            group.blocksRaycasts = visible;
-            group.gameObject.SetActive(visible);
+            var ui = go.AddComponent<SolarUiButton>();
+            ui.ProgressTrack = track.gameObject;
+            ui.ProgressFill = fill;
+            return btn;
         }
     }
 
@@ -332,7 +334,10 @@ namespace SolarWanderer
 
         public Image Background;
         public TextMeshProUGUI Label;
+        public GameObject ProgressTrack;
+        public Image ProgressFill;
         public bool Hovered;
+        public bool Enabled = true;
         Color _baseColor;
         Vector3 _baseScale;
 
@@ -357,7 +362,13 @@ namespace SolarWanderer
         public void SetBaseColor(Color color)
         {
             _baseColor = color;
-            if (Background != null) Background.color = color;
+            if (Background != null && !Hovered) Background.color = color;
+        }
+
+        public void SetEnabled(bool enabled)
+        {
+            Enabled = enabled;
+            if (Label != null) Label.color = enabled ? UIFactory.TextMain : UIFactory.TextDim;
         }
 
         public void SetHovered(bool hovered)
@@ -367,7 +378,16 @@ namespace SolarWanderer
                 Background.color = hovered
                     ? new Color(0.16f, 0.42f, 0.55f, 0.98f)
                     : _baseColor;
-            transform.localScale = hovered ? _baseScale * 1.05f : _baseScale;
+            transform.localScale = hovered ? _baseScale * 1.04f : _baseScale;
+            if (!hovered) SetProgress(0f);
+        }
+
+        public void SetProgress(float progress)
+        {
+            if (ProgressTrack == null) return;
+            bool show = progress > 0.001f;
+            if (ProgressTrack.activeSelf != show) ProgressTrack.SetActive(show);
+            if (show && ProgressFill != null) ProgressFill.fillAmount = progress;
         }
     }
 }

@@ -147,7 +147,6 @@ namespace SolarWanderer
             var trim = MakeMaterial("Cabin_Trim", new Color(0.16f, 0.2f, 0.24f), 0.9f, 0.26f);
             var cyan = MakeEmissive("Cabin_Cyan", new Color(0.3f, 0.9f, 1f), 1.8f);
             var warm = MakeEmissive("Cabin_Warm", new Color(1f, 0.72f, 0.36f), 1.2f);
-            var key = MakeMaterial("Cabin_Key", new Color(0.07f, 0.09f, 0.12f), 0.5f, 0.3f);
             var screen = MakeEmissive("Cabin_Screen", new Color(0.14f, 0.48f, 0.9f), 0.32f);
             var glow = MakeEmissive("Cabin_Glow", new Color(0.3f, 0.85f, 1f), 0.7f);
 
@@ -200,7 +199,7 @@ namespace SolarWanderer
                 LocalSize(cockpit, new Vector3(0.07f, 1.2f, 0.07f)), trim);
             pipe.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
 
-            BuildConsoleDetails(cockpit, root, metal, dark, trim, key, cyan, warm, screen, glow);
+            BuildScreenHousings(cockpit, root, metal, cyan);
 
             // 额外舱内灯（随座舱一起隐藏）
             AddCabinLight(cockpit, root, "Rear Cabin Light", new Vector3(0f, 1.95f, -1.05f),
@@ -213,137 +212,30 @@ namespace SolarWanderer
                 new Color(0.35f, 0.8f, 1f), 0.3f, 1.3f);
         }
 
-        /// <summary>操作台实体：屏幕外壳、实体按键区、侧屏与状态灯。</summary>
-        static void BuildConsoleDetails(Transform cockpit, Transform root, Material metal, Material dark,
-            Material trim, Material key, Material cyan, Material warm, Material screen, Material glow)
+        /// <summary>三块屏幕的金属外壳：位于 UI 画布后方，作为屏幕的物理边框。</summary>
+        static void BuildScreenHousings(Transform cockpit, Transform root, Material metal, Material cyan)
         {
-            const float tilt = 22f;
-            const float mountZ = 1.29f;
-
-            // 屏幕外壳（UI 位于其前方 3cm，外壳四周留出金属边框）
-            AddBox(cockpit, root, "ConsoleMount", new Vector3(0f, 1.08f, mountZ),
-                new Vector3(1.14f, 0.66f, 0.045f), new Vector3(tilt, 0f, 0f), metal);
-            for (int side = -1; side <= 1; side += 2)
-                AddBox(cockpit, root, "ConsoleBracket", new Vector3(side * 0.57f, 1.08f, mountZ + 0.01f),
-                    new Vector3(0.05f, 0.56f, 0.06f), new Vector3(tilt, 0f, 0f), trim);
-
-            // 边框装饰：侧边灯条 / 顶部扫描条 / 底部状态灯 / 四角螺丝
-            for (int side = -1; side <= 1; side += 2)
-                AddBox(cockpit, root, "ConsoleEdgeStrip", new Vector3(side * 0.5f, 1.08f, mountZ + 0.005f),
-                    new Vector3(0.012f, 0.56f, 0.014f), new Vector3(tilt, 0f, 0f), cyan);
-            AddBox(cockpit, root, "ConsoleTopBar", ConsolePoint(0f, 1.35f, 0.03f, mountZ),
-                new Vector3(0.36f, 0.012f, 0.012f), new Vector3(tilt, 0f, 0f), cyan);
-            AddBox(cockpit, root, "ConsoleBottomGlow", ConsolePoint(0f, 0.805f, 0.03f, mountZ),
-                new Vector3(1.0f, 0.012f, 0.014f), new Vector3(tilt, 0f, 0f), cyan);
-
-            for (int i = 0; i < 5; i++)
-                AddShape(Shape.Sphere, cockpit, root, "ConsoleStatus_" + i,
-                    ConsolePoint(-0.18f + i * 0.09f, 0.825f, 0.045f, mountZ),
-                    new Vector3(0.018f, 0.018f, 0.018f), Vector3.zero,
-                    i == 2 ? warm : cyan);
-
-            for (int side = -1; side <= 1; side += 2)
-                for (int row = -1; row <= 1; row += 2)
-                    AddShape(Shape.Sphere, cockpit, root, "ConsoleScrew",
-                        ConsolePoint(side * 0.525f, 1.08f + row * 0.285f, 0.03f, mountZ),
-                        new Vector3(0.022f, 0.022f, 0.022f), Vector3.zero, trim);
-
-            // 发射键上方的通风格栅与发射键下方的实体按键
-            for (int side = -1; side <= 1; side += 2)
-            {
-                AddBox(cockpit, root, "ConsoleVent", ConsolePoint(side * 0.3f, 1.2f, 0.022f, mountZ),
-                    new Vector3(0.22f, 0.1f, 0.012f), new Vector3(tilt, 0f, 0f), dark);
-                for (int i = 0; i < 3; i++)
-                    AddBox(cockpit, root, "ConsoleVentSlat",
-                        ConsolePoint(side * 0.3f, 1.175f + i * 0.025f, 0.03f, mountZ),
-                        new Vector3(0.18f, 0.006f, 0.004f), new Vector3(tilt, 0f, 0f), glow);
-            }
-            for (int row = 0; row < 2; row++)
-            {
-                for (int i = 0; i < 4; i++)
-                {
-                    float x = (i < 2 ? -1f : 1f) * (0.24f + (i % 2) * 0.1f);
-                    float y = 0.965f - row * 0.065f;
-                    AddBox(cockpit, root, "ConsoleKey_" + row + "_" + i,
-                        ConsolePoint(x, y, 0.026f, mountZ),
-                        new Vector3(0.05f, 0.03f, 0.012f), new Vector3(tilt, 0f, 0f),
-                        (row == 0 && i == 1) || (row == 1 && i == 2) ? glow : key);
-                }
-            }
-
-            // 下方实体键盘区
-            AddBox(cockpit, root, "NavKeyDeck", new Vector3(0f, 0.765f, 1.02f),
-                new Vector3(1.22f, 0.05f, 0.34f), Vector3.zero, metal);
-            AddBox(cockpit, root, "NavKeyDeckLip", new Vector3(0f, 0.80f, 1.19f),
-                new Vector3(1.24f, 0.014f, 0.02f), Vector3.zero, trim);
-            AddBox(cockpit, root, "NavDeckWarmStrip", new Vector3(0f, 0.809f, 1.19f),
-                new Vector3(0.7f, 0.012f, 0.012f), Vector3.zero, warm);
-
-            for (int row = 0; row < 3; row++)
-            {
-                for (int col = 0; col < 9; col++)
-                {
-                    Material mat = key;
-                    if (row == 0 && col == 2) mat = cyan;
-                    else if (row == 0 && col == 6) mat = warm;
-                    else if (row == 2 && col == 4) mat = cyan;
-                    else if ((row == 1 && col == 0) || (row == 1 && col == 8)) mat = dark;
-                    AddBox(cockpit, root, "NavKey_" + row + "_" + col,
-                        new Vector3(-0.28f + col * 0.07f, 0.792f, 0.95f + row * 0.08f),
-                        new Vector3(0.052f, 0.014f, 0.052f), Vector3.zero, mat);
-                }
-            }
-
-            // 左侧摇杆
-            AddShape(Shape.Cylinder, cockpit, root, "StickBase",
-                new Vector3(-0.44f, 0.795f, 1.02f), new Vector3(0.11f, 0.008f, 0.11f), Vector3.zero, trim);
-            AddShape(Shape.Cylinder, cockpit, root, "StickRing",
-                new Vector3(-0.44f, 0.805f, 1.02f), new Vector3(0.09f, 0.003f, 0.09f), Vector3.zero, cyan);
-            AddShape(Shape.Cylinder, cockpit, root, "StickShaft",
-                new Vector3(-0.44f, 0.845f, 1.02f), new Vector3(0.024f, 0.045f, 0.024f), Vector3.zero, trim);
-            AddShape(Shape.Sphere, cockpit, root, "StickKnob",
-                new Vector3(-0.44f, 0.895f, 1.02f), new Vector3(0.05f, 0.05f, 0.05f), Vector3.zero, dark);
-
-            // 右侧轨迹球
-            AddShape(Shape.Cylinder, cockpit, root, "BallBase",
-                new Vector3(0.44f, 0.795f, 1.02f), new Vector3(0.1f, 0.006f, 0.1f), Vector3.zero, trim);
-            AddShape(Shape.Sphere, cockpit, root, "Ball",
-                new Vector3(0.44f, 0.825f, 1.02f), new Vector3(0.07f, 0.07f, 0.07f), Vector3.zero, dark);
-
-            // 左右两侧辅助显示屏
-            for (int side = -1; side <= 1; side += 2)
-            {
-                var rot = Quaternion.Euler(18f, side * 24f, 0f);
-                Vector3 basePos = new Vector3(side * 0.68f, 1.04f, 1.03f);
-                Vector3 front = -(rot * Vector3.forward);
-                Vector3 right = rot * Vector3.right;
-                Vector3 up = rot * Vector3.up;
-                Vector3 euler = new Vector3(18f, side * 24f, 0f);
-
-                AddBox(cockpit, root, "SideMfdFrame", basePos,
-                    new Vector3(0.3f, 0.21f, 0.035f), euler, metal);
-                AddBox(cockpit, root, "SideMfdScreen", basePos + front * 0.021f,
-                    new Vector3(0.24f, 0.145f, 0.008f), euler, screen);
-                AddBox(cockpit, root, "SideMfdLabel", basePos + front * 0.026f + up * 0.082f,
-                    new Vector3(0.2f, 0.008f, 0.004f), euler, cyan);
-                AddBox(cockpit, root, "SideMfdHead", basePos + front * 0.028f + up * 0.056f,
-                    new Vector3(0.21f, 0.012f, 0.003f), euler, cyan);
-                for (int i = 0; i < 3; i++)
-                    AddBox(cockpit, root, "SideMfdLine", basePos + front * 0.028f + up * (0.03f - i * 0.03f),
-                        new Vector3(0.18f, 0.008f, 0.003f), euler, glow);
-                AddBox(cockpit, root, "SideMfdGauge", basePos + front * 0.028f + up * (-0.05f) + right * 0.075f,
-                    new Vector3(0.05f, 0.03f, 0.003f), euler, glow);
-                for (int i = -1; i <= 1; i++)
-                    AddShape(Shape.Sphere, cockpit, root, "SideMfdBtn", 
-                        basePos + front * 0.024f + up * (-0.088f) + right * (i * 0.045f),
-                        new Vector3(0.022f, 0.022f, 0.022f), Vector3.zero, i == 0 ? warm : cyan);
-            }
+            BuildHousing(cockpit, root, "MainScreen", CockpitScreens.MainPos, CockpitScreens.MainEuler,
+                CockpitScreens.MainSize, metal, cyan);
+            BuildHousing(cockpit, root, "LeftScreen", CockpitScreens.LeftPos, CockpitScreens.LeftEuler,
+                CockpitScreens.SideSize, metal, cyan);
+            BuildHousing(cockpit, root, "RightScreen", CockpitScreens.RightPos, CockpitScreens.RightEuler,
+                CockpitScreens.SideSize, metal, cyan);
         }
 
-        static Vector3 ConsolePoint(float x, float y, float front, float mountZ)
+        static void BuildHousing(Transform cockpit, Transform root, string name, Vector3 pos, Vector3 euler,
+            Vector2 size, Material metal, Material cyan)
         {
-            float z = mountZ + (y - 1.08f) * Mathf.Tan(22f * Mathf.Deg2Rad) - front;
-            return new Vector3(x, y, z);
+            Quaternion rot = Quaternion.Euler(euler);
+            Vector3 forward = rot * Vector3.forward;
+            Vector3 up = rot * Vector3.up;
+            float w = size.x * CockpitScreens.Scale;
+            float h = size.y * CockpitScreens.Scale;
+
+            AddBox(cockpit, root, name + "Housing", pos + forward * 0.028f,
+                new Vector3(w + 0.07f, h + 0.07f, 0.03f), euler, metal);
+            AddBox(cockpit, root, name + "Glow", pos + forward * 0.012f - up * (h * 0.5f + 0.022f),
+                new Vector3(w * 0.6f, 0.008f, 0.012f), euler, cyan);
         }
 
         static GameObject AddShape(Shape shape, Transform cockpit, Transform root, string name,

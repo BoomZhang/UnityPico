@@ -55,10 +55,7 @@ namespace SolarWanderer
         }
     }
 
-    /// <summary>
-    /// 统一输入路由：PICO 6DoF 手柄 + 键盘（桌面调试）双通道。
-    /// 飞行输入在面板打开时被冻结，符合“看文字时飞船不漂走”的舒适规则。
-    /// </summary>
+    /// <summary>统一输入路由：PICO 6DoF 手柄 + 键盘（桌面调试）双通道。</summary>
     public class PlayerInput : MonoBehaviour
     {
         public static PlayerInput Instance { get; private set; }
@@ -71,7 +68,10 @@ namespace SolarWanderer
         public bool FineTuneHeld { get; private set; }
         public bool PrimaryRightHeld { get; private set; }
         public bool SecondaryRightHeld { get; private set; }
-        public bool FlightBlocked { get; set; }
+        /// <summary>右扳机只用于点击座舱屏幕按钮，不再触发冲刺，避免模拟器点击时飞船前冲。</summary>
+        public bool TriggerPressed { get; private set; }
+        /// <summary>由 UI 射线器设置：指针按下或点击命中按钮时屏蔽飞行输入。</summary>
+        public bool FlightSuppressed { get; set; }
 
         public bool LockPressed { get; private set; }
         public bool PrimaryRightPressed { get; private set; }
@@ -85,7 +85,7 @@ namespace SolarWanderer
         public bool ResetViewPressed { get; private set; }
         public Vector2 DesktopLookDelta { get; private set; }
 
-        InputActionBinding _move, _look, _sprint, _brake, _fine, _lock;
+        InputActionBinding _move, _look, _sprint, _brake, _fine, _lock, _trigger;
         InputActionBinding _a, _b, _menuR, _menuL, _warp, _x, _y, _stickClick;
         bool _disposed;
 
@@ -114,7 +114,8 @@ namespace SolarWanderer
             _look.Action.AddCompositeBinding("2DVector")
                 .With("Up", "<Keyboard>/upArrow").With("Down", "<Keyboard>/downArrow")
                 .With("Left", "<Keyboard>/leftArrow").With("Right", "<Keyboard>/rightArrow");
-            _sprint = new InputActionBinding("Sprint", "<XRController>{RightHand}/trigger", "<Keyboard>/leftShift", true);
+            _sprint = new InputActionBinding("Sprint", null, "<Keyboard>/leftShift", true);
+            _trigger = new InputActionBinding("UiTrigger", "<XRController>{RightHand}/trigger", null, true);
             _brake = new InputActionBinding("Brake", "<XRController>{LeftHand}/trigger", "<Keyboard>/space");
             _fine = new InputActionBinding("FineTune", "<XRController>{LeftHand}/gripButton", "<Keyboard>/leftCtrl");
             _lock = new InputActionBinding("Lock", "<XRController>{RightHand}/gripButton", "<Keyboard>/f");
@@ -131,7 +132,7 @@ namespace SolarWanderer
         void OnDestroy()
         {
             _disposed = true;
-            foreach (var b in new[] { _move, _look, _sprint, _brake, _fine, _lock, _a, _b, _menuR, _menuL, _warp, _x, _y, _stickClick })
+            foreach (var b in new[] { _move, _look, _sprint, _brake, _fine, _lock, _trigger, _a, _b, _menuR, _menuL, _warp, _x, _y, _stickClick })
                 b?.Action?.Dispose();
             if (Instance == this) Instance = null;
         }
@@ -142,6 +143,7 @@ namespace SolarWanderer
             Move = _move.Action.ReadValue<Vector2>();
             Look = _look.Action.ReadValue<Vector2>();
             SprintValue = _sprint.Action.ReadValue<float>();
+            TriggerPressed = _trigger.Action.WasPressedThisFrame();
             BrakeHeld = _brake.Action.IsPressed();
             FineTuneHeld = _fine.Action.IsPressed();
             PrimaryRightHeld = _a.Action.IsPressed();
