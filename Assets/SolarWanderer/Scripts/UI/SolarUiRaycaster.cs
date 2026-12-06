@@ -111,8 +111,8 @@ namespace SolarWanderer
                 }
             }
 
-            // 右扳机 / 回车只用于操作屏幕，按下期间屏蔽飞行输入
-            input.FlightSuppressed = pressed || clicked;
+            // 注视屏幕/球体时屏蔽飞船飞行与锁定辅助转头，避免 UI 被自动视角移走。
+            input.FlightSuppressed = gaze != null || laser != null || orbActive || pressed || clicked;
 
             if (gaze == null && !orbActive)
             {

@@ -62,6 +62,7 @@ namespace SolarWanderer
         float _headDriveWarmup = 1.5f;
         Vector3 _seatRootLocal;
         Vector3 _lastHeadLocal;
+        bool _skipHeadDelta;
 
         // 自动环绕 / 自动导航
         CelestialBody _autoTarget;
@@ -113,10 +114,13 @@ namespace SolarWanderer
             if (_autoTarget == null || State != FlightState.AutoOrbit) return;
             _orbitRadius = OrbitRadiusFor(_autoTarget);
             Vector3 center = _autoTarget.transform.position;
-            Vector3 offset = transform.position - center;
+            Vector3 observer = PlayerRig.Head != null ? PlayerRig.Head.position : transform.position;
+            Vector3 offset = observer - center;
             Vector3 flat = new Vector3(offset.x, 0f, offset.z);
             if (flat.sqrMagnitude < 0.0001f) flat = Vector3.back;
-            transform.position = center + flat.normalized * _orbitRadius + Vector3.up * _orbitHeight;
+            observer = center + flat.normalized * _orbitRadius + Vector3.up * _orbitHeight;
+            Quaternion rotation = Quaternion.LookRotation(center - observer, Vector3.up);
+            PlaceObserver(observer, rotation);
         }
 
         void Start()
@@ -175,8 +179,9 @@ namespace SolarWanderer
             }
 
             Vector3 current = head.localPosition;
-            Vector3 delta = current - _lastHeadLocal;
+            Vector3 delta = _skipHeadDelta ? Vector3.zero : current - _lastHeadLocal;
             _lastHeadLocal = current;
+            _skipHeadDelta = false;
 
             Vector3 flat = new Vector3(delta.x, 0f, delta.z);
             if (flat.sqrMagnitude > 0.000004f && flat.sqrMagnitude < 6.25f)
@@ -211,6 +216,36 @@ namespace SolarWanderer
             _lastSafePos = start;
         }
 
+        // 小卫星真实半径只有几毫米到几厘米；5R 相机会进入天体或近裁剪面。
+        // 传送/环绕使用最小观察距离，不妨碍 LOD 继续按真实视觉半径计算角直径。
+        public static float ObserverDistanceFor(CelestialBody body, float radii)
+        {
+            if (body == null) return 0.35f;
+            return Mathf.Max(body.VisualRadius * radii, body.VisualRadius < 0.25f ? 0.12f : 0f);
+        }
+
+        /// <summary>把观察者（头显）放到指定世界坐标，并让飞船根节点补偿座位高度。</summary>
+        void PlaceObserver(Vector3 observerPosition, Quaternion rotation)
+        {
+            Vector3 headLocal = PlayerRig.Head != null
+                ? transform.InverseTransformPoint(PlayerRig.Head.position)
+                : new Vector3(0f, 1.65f, 0f);
+            transform.rotation = rotation;
+            transform.position = observerPosition - rotation * headLocal;
+            if (_emulatorHeadDrive)
+                _lastHeadLocal = PlayerRig.Head != null ? PlayerRig.Head.localPosition : _lastHeadLocal;
+            UpdateCameraClipForTarget();
+        }
+
+        void UpdateCameraClipForTarget()
+        {
+            var cam = PlayerRig.Camera;
+            if (cam == null) return;
+            bool microTarget = LockedBody != null && LockedBody.VisualRadius < 0.025f &&
+                               Vector3.Distance(cam.transform.position, LockedBody.transform.position) < 2f;
+            cam.nearClipPlane = microTarget ? 0.025f : 0.05f;
+        }
+
         public void TeleportTo(CelestialBody body, float radii = 20f)
         {
             if (body == null) return;
@@ -218,23 +253,52 @@ namespace SolarWanderer
             Vector3 dir = (target - body.transform.position);
             if (dir.sqrMagnitude < 0.001f) dir = Vector3.up;
             dir.Normalize();
-            Vector3 pos = body.transform.position + dir * (body.VisualRadius * radii);
-            transform.position = pos;
+            Vector3 pos = body.transform.position + dir * ObserverDistanceFor(body, radii);
             Vector3 look = body.transform.position - pos;
-            if (look.sqrMagnitude > 0.001f)
-                transform.rotation = Quaternion.LookRotation(look.normalized, Vector3.up);
-            _velocity = Vector3.zero;
-            _lastSafePos = pos;
-            _warpTimer = 0f;
-            _warpTarget = null;
+            Quaternion rotation = look.sqrMagnitude > 0.001f
+                ? Quaternion.LookRotation(look.normalized, Vector3.up)
+                : transform.rotation;
+            PlaceObserver(pos, rotation);
             _autoTarget = null;
+            _warpTarget = null;
+            _velocity = Vector3.zero;
+            _lastSafePos = transform.position;
+            _warpTimer = 0f;
             _autoToOverview = false;
             AutoPilotProgress01 = 0f;
-            SetState(FlightState.FreeFlight);
+            SetState(LockedBody != null ? FlightState.Locked : FlightState.FreeFlight);
+            SolarSystemController.Instance?.RefreshAllLods();
+        }
+
+        public void NotifyOriginShifted(Vector3 delta)
+        {
+            _lastSafePos += delta;
+            _overviewDest += delta;
+            _overviewLook += delta;
+        }
+
+        void RebaseOriginIfNeeded()
+        {
+            if (transform.position.sqrMagnitude < 4000f * 4000f) return;
+            Vector3 oldPosition = transform.position;
+            Vector3 delta = -oldPosition;
+
+            var solar = SolarSystemController.Instance;
+            if (solar == null) return;
+            solar.ShiftOrigin(delta);
+            FindAnyObjectByType<AsteroidBelt>()?.ShiftOrigin(delta);
+
+            transform.position = Vector3.zero;
+            NotifyOriginShifted(delta);
+            _lastHeadLocal = PlayerRig.Head != null ? PlayerRig.Head.localPosition : _lastHeadLocal;
+            _skipHeadDelta = true;
+            solar.RefreshAllLods();
+            Debug.Log("[SolarWanderer] floating origin rebased, oldPos=" + oldPosition);
         }
 
         void Update()
         {
+            RebaseOriginIfNeeded();
             var input = PlayerInput.Instance;
             if (!_started || input == null) return;
 
@@ -275,11 +339,11 @@ namespace SolarWanderer
                 HandleRotation(input, dt);
                 HandleMovement(input, dt);
 
-                Vector3 prev = transform.position;
+                Vector3 prev = PlayerRig.Head != null ? PlayerRig.Head.position : transform.position;
                 Vector3 next = prev + _velocity * dt;
                 if (ResolveCollisions(prev, next, out Vector3 corrected))
                     next = corrected;
-                transform.position = next;
+                MoveObserver(next - prev);
             }
 
             if (_velocity.sqrMagnitude < 4f || IsFarFromAllBodies(transform.position))
@@ -300,7 +364,9 @@ namespace SolarWanderer
                 _manualLookTimer = 1.2f;
             _manualLookTimer -= dt;
 
-            if (LockedBody != null && _manualLookTimer <= 0f)
+            UpdateCameraClipForTarget();
+
+            if (LockedBody != null && _manualLookTimer <= 0f && !(PlayerInput.Instance != null && PlayerInput.Instance.FlightSuppressed))
             {
                 Vector3 basePos = PlayerRig.Head != null ? PlayerRig.Head.position : transform.position;
                 Vector3 dir = LockedBody.transform.position - basePos;
@@ -324,8 +390,19 @@ namespace SolarWanderer
         void RotateAroundHead(Quaternion delta)
         {
             Vector3 pivot = PlayerRig.Head != null ? PlayerRig.Head.position : transform.position;
-            transform.position = pivot + delta * (transform.position - pivot);
-            transform.rotation = delta * transform.rotation;
+            Quaternion rotation = delta * transform.rotation;
+            Vector3 headLocal = PlayerRig.Head != null
+                ? transform.InverseTransformPoint(pivot)
+                : new Vector3(0f, 1.65f, 0f);
+            // 先保存头显在船体中的位置，旋转后补偿根节点，使相机仍停留在原观察点。
+            transform.rotation = rotation;
+            transform.position = pivot - rotation * headLocal;
+        }
+
+        void MoveObserver(Vector3 worldDelta)
+        {
+            // 头显是飞船层级的子节点，平移根节点即可让观察者移动相同的世界位移。
+            transform.position += worldDelta;
         }
 
         void HandleMovement(PlayerInput input, float dt)
@@ -351,8 +428,9 @@ namespace SolarWanderer
                 dir = transform.forward;
             }
 
+            Vector3 observer = PlayerRig.Head != null ? PlayerRig.Head.position : transform.position;
             if (sprint && LockedBody != null)
-                dir = (LockedBody.transform.position - transform.position).normalized;
+                dir = (LockedBody.transform.position - observer).normalized;
 
             float targetSpeed;
             if (fine)
@@ -363,7 +441,7 @@ namespace SolarWanderer
                 targetSpeed = maxSpeed * Mathf.Pow(Throttle, 2.2f);
 
             AssistActive = false;
-            float dist = NearestSurfaceDistance(transform.position, out CelestialBody nearest);
+            float dist = NearestSurfaceDistance(observer, out CelestialBody nearest);
             if (dist < 6000f)
             {
                 float cap = SpeedCapForSurfaceDistance(dist);
@@ -399,7 +477,7 @@ namespace SolarWanderer
                 _aHoldTimer += dt;
                 if (_aHoldTimer > 0.9f && _aHoldTimer < 999f)
                 {
-                    float radii = LockedBody.DistanceInRadii(transform.position);
+                    float radii = LockedBody.DistanceInRadii(PlayerRig.Head != null ? PlayerRig.Head.position : transform.position);
                     if (radii <= 3.2f && radii >= 1.2f)
                     {
                         StartAutoOrbit();
@@ -422,7 +500,7 @@ namespace SolarWanderer
         {
             var target = LockedBody;
             if (target == null) return;
-            Vector3 offset = transform.position - target.transform.position;
+            Vector3 offset = (PlayerRig.Head != null ? PlayerRig.Head.position : transform.position) - target.transform.position;
             _autoTarget = target;
             _orbitRadius = offset.magnitude;
             _orbitAngle = Mathf.Atan2(offset.z, offset.x);
@@ -461,16 +539,19 @@ namespace SolarWanderer
         {
             if (body == null) return;
 
-            Vector3 flat = transform.position - body.transform.position;
+            Vector3 flat = (PlayerRig.Head != null ? PlayerRig.Head.position : transform.position) - body.transform.position;
             flat.y = 0f;
             if (flat.sqrMagnitude < 0.01f) flat = Vector3.back;
             flat.Normalize();
 
             float radius = OrbitRadiusFor(body);
             float height = body.VisualRadius * 0.25f;
-            transform.position = body.transform.position + flat * radius + Vector3.up * height;
+            Vector3 observer = body.transform.position + flat * radius + Vector3.up * height;
+            Quaternion rotation = Quaternion.LookRotation(body.transform.position - observer, Vector3.up);
+            PlaceObserver(observer, rotation);
 
             BeginAutoOrbit(body, radius);
+            SolarSystemController.Instance?.RefreshAllLods();
             GameEvents.ShowToast("已切换至 " + body.Def.NameCn + "，自动环绕中", 2.4f);
             Haptic(0.4f, 0.1f);
         }
@@ -530,7 +611,8 @@ namespace SolarWanderer
             }
 
             Vector3 center = target.transform.position;
-            Vector3 to = center - transform.position;
+            Vector3 observer = PlayerRig.Head != null ? PlayerRig.Head.position : transform.position;
+            Vector3 to = center - observer;
             float dist = to.magnitude;
             float orbitR = _orbitRadius;
 
@@ -549,7 +631,7 @@ namespace SolarWanderer
             float speed = Mathf.Min(remaining * 1.4f + 25f, Mathf.Sqrt(2f * 2600f * remaining));
             speed = Mathf.Clamp(speed, 20f, 42000f);
             float stepLen = Mathf.Min(speed * dt, remaining);
-            transform.position += dir * stepLen;
+            MoveObserver(dir * stepLen);
             _velocity = dir * (stepLen / Mathf.Max(dt, 0.0001f));
 
             Quaternion fromTo = Quaternion.FromToRotation(transform.forward, dir);
@@ -572,14 +654,16 @@ namespace SolarWanderer
                 return;
             }
 
-            Vector3 to = _overviewDest - transform.position;
+            Vector3 observer = PlayerRig.Head != null ? PlayerRig.Head.position : transform.position;
+            Vector3 to = _overviewDest - observer;
             float dist = to.magnitude;
             if (dist <= 5f)
             {
-                transform.position = _overviewDest;
-                Vector3 look = _overviewLook - (PlayerRig.Head != null ? PlayerRig.Head.position : transform.position);
-                if (look.sqrMagnitude > 0.001f)
-                    transform.rotation = Quaternion.LookRotation(look.normalized, Vector3.up);
+                Vector3 look = _overviewLook - _overviewDest;
+                Quaternion rotation = look.sqrMagnitude > 0.001f
+                    ? Quaternion.LookRotation(look.normalized, Vector3.up)
+                    : transform.rotation;
+                PlaceObserver(_overviewDest, rotation);
                 _velocity = Vector3.zero;
                 AutoPilotProgress01 = 1f;
                 _autoToOverview = false;
@@ -594,7 +678,7 @@ namespace SolarWanderer
             float speed = Mathf.Min(dist * 1.4f + 25f, Mathf.Sqrt(2f * 4500f * dist));
             speed = Mathf.Clamp(speed, 20f, 60000f);
             float stepLen = Mathf.Min(speed * dt, dist);
-            transform.position += dir * stepLen;
+            MoveObserver(dir * stepLen);
             _velocity = dir * (stepLen / Mathf.Max(dt, 0.0001f));
 
             Quaternion face = Quaternion.FromToRotation(transform.forward, dir);
@@ -608,7 +692,7 @@ namespace SolarWanderer
         void BeginAutoOrbit(CelestialBody target, float radius)
         {
             if (target == null) return;
-            Vector3 offset = transform.position - target.transform.position;
+            Vector3 offset = (PlayerRig.Head != null ? PlayerRig.Head.position : transform.position) - target.transform.position;
             Vector3 flat = new Vector3(offset.x, 0f, offset.z);
             if (flat.sqrMagnitude < 0.0001f) flat = Vector3.back;
 
@@ -622,10 +706,11 @@ namespace SolarWanderer
             AutoPilotProgress01 = 1f;
 
             Vector3 pos = target.transform.position + flat.normalized * _orbitRadius + Vector3.up * _orbitHeight;
-            transform.position = pos;
-            Vector3 look = target.transform.position - (PlayerRig.Head != null ? PlayerRig.Head.position : transform.position);
-            if (look.sqrMagnitude > 0.001f)
-                transform.rotation = Quaternion.LookRotation(look.normalized, Vector3.up);
+            Vector3 look = target.transform.position - pos;
+            Quaternion rotation = look.sqrMagnitude > 0.001f
+                ? Quaternion.LookRotation(look.normalized, Vector3.up)
+                : transform.rotation;
+            PlaceObserver(pos, rotation);
 
             SetState(FlightState.AutoOrbit);
         }
@@ -644,9 +729,11 @@ namespace SolarWanderer
 
         static float OrbitRadiusFor(CelestialBody body)
         {
+            // 最小距离只用于避免近裁剪/座舱穿插，不能用固定米数；
+            // 真实比例下固定 30 m 会把地球缩成点，也会让小卫星的环绕半径达到数千 R。
             float scale = body.Def.Type == BodyType.Moon ? 18f : 16f;
-            float min = body.Def.Type == BodyType.Moon ? 6f : 30f;
-            return Mathf.Clamp(body.VisualRadius * scale, min, 3000f);
+            float min = body.VisualRadius < 1f ? 0.35f : 2.2f;
+            return Mathf.Clamp(ObserverDistanceFor(body, scale), min, 3000f);
         }
 
         void UpdateAutoOrbit(PlayerInput input, float dt)
@@ -671,12 +758,11 @@ namespace SolarWanderer
             _orbitAngle += _orbitSpeed * Mathf.Deg2Rad * dt;
             Vector3 pos = center + new Vector3(Mathf.Cos(_orbitAngle), 0f, Mathf.Sin(_orbitAngle)) * _orbitRadius;
             pos.y = center.y + _orbitHeight;
-            transform.position = pos;
             _velocity = Vector3.zero;
 
-            Vector3 dir = center - transform.position;
+            Vector3 dir = center - pos;
             if (dir.sqrMagnitude > 0.001f)
-                transform.rotation = Quaternion.LookRotation(dir.normalized, Vector3.up);
+                PlaceObserver(pos, Quaternion.LookRotation(dir.normalized, Vector3.up));
         }
 
         public void StartWarp(CelestialBody target)
@@ -723,7 +809,8 @@ namespace SolarWanderer
                 return;
             }
 
-            Vector3 dir = target.transform.position - transform.position;
+            Vector3 observer = PlayerRig.Head != null ? PlayerRig.Head.position : transform.position;
+            Vector3 dir = target.transform.position - observer;
             if (dir.sqrMagnitude > 0.001f)
             {
                 Quaternion fromTo = Quaternion.FromToRotation(transform.forward, dir.normalized);
@@ -736,13 +823,14 @@ namespace SolarWanderer
                 Vector3 fromDir = transform.position - targetPos;
                 if (fromDir.sqrMagnitude < 0.001f) fromDir = Vector3.up;
                 fromDir.Normalize();
-                Vector3 arrive = targetPos + fromDir * (target.VisualRadius * WarpOffsetR);
-                transform.position = arrive;
+                Vector3 arrive = targetPos + fromDir * ObserverDistanceFor(target, WarpOffsetR);
                 Vector3 look = targetPos - arrive;
-                if (look.sqrMagnitude > 0.001f)
-                    transform.rotation = Quaternion.LookRotation(look.normalized, Vector3.up);
+                Quaternion arrivalRotation = look.sqrMagnitude > 0.001f
+                    ? Quaternion.LookRotation(look.normalized, Vector3.up)
+                    : transform.rotation;
+                PlaceObserver(arrive, arrivalRotation);
                 _velocity = Vector3.zero;
-                _lastSafePos = arrive;
+                _lastSafePos = transform.position;
                 _warpCooldown = WarpCooldown;
                 _warpTimer = 0f;
                 _warpTarget = null;

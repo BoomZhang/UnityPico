@@ -20,6 +20,7 @@ namespace SolarWanderer
 
         Transform _corona;
         Material _ringMaterial;
+        Vector3 _originOffset;
 
         void Awake()
         {
@@ -28,12 +29,14 @@ namespace SolarWanderer
             SystemRoot.SetParent(transform, false);
             BuildAll();
             ScaleService.Changed += OnScaleChanged;
+            GameEvents.WarpArrived += OnWarpArrived;
             Update();
         }
 
         void OnDestroy()
         {
             ScaleService.Changed -= OnScaleChanged;
+            GameEvents.WarpArrived -= OnWarpArrived;
             if (Instance == this) Instance = null;
         }
 
@@ -71,9 +74,7 @@ namespace SolarWanderer
             visualGo.transform.SetParent(tilt, false);
             var mf = visualGo.AddComponent<MeshFilter>();
             var mr = visualGo.AddComponent<MeshRenderer>();
-            mf.sharedMesh = def.Type == BodyType.Star ? MeshFactory.UnitSphereHigh :
-                def.RadiusKm > 2000 ? MeshFactory.UnitSphereHigh :
-                def.RadiusKm > 300 ? MeshFactory.UnitSphereMid : MeshFactory.UnitSphereLow;
+            mf.sharedMesh = MeshFactory.UnitSphereMid;
 
             Material surfaceMat = def.Type == BodyType.Star
                 ? SolarMaterials.CreateSunMaterial()
@@ -85,6 +86,8 @@ namespace SolarWanderer
             body.TiltRoot = tilt;
             body.VisualRoot = visualGo.transform;
             body.BodyRenderer = mr;
+            body.BodyMeshFilter = mf;
+            body.VisualProfile = SolarMaterials.GetVisualProfile(def);
             body.Def = def;
 
             // 云层（地球）
@@ -141,7 +144,7 @@ namespace SolarWanderer
                 ringGo.transform.SetParent(tilt, false);
                 var rmf = ringGo.AddComponent<MeshFilter>();
                 var rmr = ringGo.AddComponent<MeshRenderer>();
-                rmf.sharedMesh = MeshFactory.CreateAnnulus(1.28f, 2.42f, 320, 16);
+                rmf.sharedMesh = MeshFactory.GetSaturnRing(0);
                 _ringMaterial = SolarMaterials.CreateRingMaterial();
                 rmr.sharedMaterial = _ringMaterial;
                 rmr.shadowCastingMode = ShadowCastingMode.Off;
@@ -209,6 +212,31 @@ namespace SolarWanderer
         {
             foreach (var body in Bodies)
                 body.ApplyScale();
+            RefreshAllLods();
+        }
+
+        void OnWarpArrived(CelestialBody target)
+        {
+            RefreshAllLods();
+            if (target != null) target.RefreshLod(true);
+        }
+
+        /// <summary>导航传送与自动抵达也立即刷新，不依赖下一次定时评估。</summary>
+        public void RefreshAllLods()
+        {
+            var cam = Camera.main != null ? Camera.main : PlayerRig.Camera;
+            Vector3 pos = cam != null ? cam.transform.position : transform.position;
+            foreach (var body in Bodies)
+                body.EvaluateLod(pos, 0f, true);
+        }
+
+        /// <summary>浮动原点：整体平移星系，保持所有天体相对位置与轨道不变。</summary>
+        public void ShiftOrigin(Vector3 delta)
+        {
+            if (delta.sqrMagnitude < 0.000001f) return;
+            _originOffset += delta;
+            // 子天体随 SystemRoot 自动平移；Update 中的绝对轨道坐标也会叠加同一偏移。
+            SystemRoot.position += delta;
         }
 
         void Update()
@@ -222,7 +250,7 @@ namespace SolarWanderer
             {
                 if (body.Def.Type == BodyType.Moon || body.Def.Type == BodyType.Star) continue;
                 var au = KeplerOrbit.PlanetPositionAU(body.Def, jd);
-                body.transform.position = ScaleService.AuPositionToScene(au);
+                body.transform.position = ScaleService.AuPositionToScene(au) + _originOffset;
             }
 
             foreach (var body in Bodies)
@@ -240,9 +268,13 @@ namespace SolarWanderer
             }
 
             // 太阳光照方向与全局着色器参数
-            var cam = Camera.main;
+            var cam = Camera.main != null ? Camera.main : PlayerRig.Camera;
             if (cam != null)
             {
+                float lodDt = Time.unscaledDeltaTime;
+                foreach (var body in Bodies)
+                    body.EvaluateLod(cam.transform.position, lodDt);
+
                 Vector3 sunPos = Sun != null ? Sun.transform.position : Vector3.zero;
                 Shader.SetGlobalVector("_SolarSunPos", sunPos);
                 Shader.SetGlobalVector("_SolarSunColor", new Color(1f, 0.97f, 0.92f));

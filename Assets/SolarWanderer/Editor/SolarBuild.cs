@@ -1,4 +1,7 @@
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -66,7 +69,31 @@ public static class SolarBuild
         File.WriteAllText(resultPath,
             "result=" + s.result + " errors=" + s.totalErrors + " warnings=" + s.totalWarnings +
             " size=" + s.totalSize + " time=" + s.totalTime + " output=" + s.outputPath);
+        if (s.result == BuildResult.Succeeded)
+            WriteBuildReport(report, Path.Combine(projectRoot, "Builds", "build_report.txt"));
 
         if (s.result != BuildResult.Succeeded) EditorApplication.Exit(1);
+    }
+
+    static void WriteBuildReport(BuildReport report, string path)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"result={report.summary.result} size={report.summary.totalSize} warnings={report.summary.totalWarnings}");
+        var assets = new List<(string path, ulong size, string type)>();
+        foreach (var packed in report.packedAssets)
+        foreach (var info in packed.contents)
+        {
+            string assetPath = info.sourceAssetPath;
+            string type = string.IsNullOrEmpty(assetPath) ? "Engine" : AssetDatabase.GetMainAssetTypeAtPath(assetPath)?.Name ?? "Unknown";
+            assets.Add((assetPath, info.packedSize, type));
+        }
+
+        foreach (var group in assets.GroupBy(a => a.type).OrderByDescending(g => g.Sum(a => (double)a.size)))
+            sb.AppendLine($"TYPE {group.Key} count={group.Count()} packed={group.Sum(a => (long)a.size)}");
+        sb.AppendLine();
+        foreach (var asset in assets.OrderByDescending(a => a.size).Take(120))
+            sb.AppendLine($"{asset.size,12} {asset.type,-18} {asset.path}");
+        File.WriteAllText(path, sb.ToString());
+        Debug.Log("[SolarWanderer] Build report exported: " + path);
     }
 }

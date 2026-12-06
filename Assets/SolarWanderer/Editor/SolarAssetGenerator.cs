@@ -74,6 +74,7 @@ namespace SolarWanderer.EditorTools
             EnsureFolder(Root + "/Settings");
             ConfigureGeneratedTextures();
             GenerateNormalMaps();
+            GenerateApproximateRoughnessMaps();
             ConfigureGeneratedTextures();
             CreateFontAsset();
             AddAlwaysIncludedShaders();
@@ -93,6 +94,15 @@ namespace SolarWanderer.EditorTools
             }
         }
 
+        [MenuItem("Solar Wanderer/Configure Optimized Texture Imports", priority = 21)]
+        public static void ConfigureOptimizedTextureImports()
+        {
+            ConfigureGeneratedTextures();
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            Debug.Log("[SolarWanderer] 贴图优化导入设置已应用。");
+        }
+
         static void ConfigureGeneratedTextures()
         {
             var guids = AssetDatabase.FindAssets("t:Texture2D", new[] { Generated });
@@ -108,16 +118,33 @@ namespace SolarWanderer.EditorTools
                 bool isMasked = name.Contains("clouds") || isRing;
 
                 importer.textureType = isNormal ? TextureImporterType.NormalMap : TextureImporterType.Default;
-                importer.sRGBTexture = !isNormal;
+                bool isData = isNormal || name.Contains("_roughness");
+                importer.sRGBTexture = !isData;
                 importer.alphaIsTransparency = isMasked;
                 importer.mipmapEnabled = true;
-                importer.maxTextureSize = 2048;
+                importer.maxTextureSize = name.EndsWith("_albedo") && IsMinorBody(name) ? 1024 : 2048;
+                if (name == "phobos_albedo" || name == "deimos_albedo") importer.maxTextureSize = 512;
+                if (isNormal && (name.StartsWith("rock_detail") || name.StartsWith("ice_detail")))
+                    importer.maxTextureSize = 512;
                 importer.textureCompression = TextureImporterCompression.CompressedHQ;
                 importer.wrapModeU = isRing ? TextureWrapMode.Clamp : TextureWrapMode.Repeat;
-                importer.wrapModeV = TextureWrapMode.Clamp;
+                importer.wrapModeV = isRing ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
                 importer.isReadable = false;
                 importer.SaveAndReimport();
             }
+        }
+
+        static bool IsMinorBody(string textureName)
+        {
+            foreach (var id in new[]
+            {
+                "io", "europa", "ganymede", "callisto", "titan", "triton", "pluto",
+                "titania", "oberon", "phobos", "deimos"
+            })
+            {
+                if (textureName.StartsWith(id + "_")) return true;
+            }
+            return false;
         }
 
         static void GenerateNormalMaps()
@@ -125,8 +152,7 @@ namespace SolarWanderer.EditorTools
             GenerateNormal("mercury", 2.4f);
             GenerateNormal("moon", 2.0f);
             GenerateNormal("mars", 1.6f);
-            GenerateNormal("jupiter", 0.7f);
-            GenerateNormal("saturn", 0.6f);
+            // 气态/冰巨星禁用地形法线，不再从云带亮度生成岩石感法线。
         }
 
         static void GenerateNormal(string key, float strength)
@@ -141,67 +167,149 @@ namespace SolarWanderer.EditorTools
 
             var importer = AssetImporter.GetAtPath(srcPath) as TextureImporter;
             if (importer == null) return;
-            importer.isReadable = true;
-            importer.SaveAndReimport();
-
-            var tex = AssetDatabase.LoadAssetAtPath<Texture2D>(srcPath);
-            if (tex == null) return;
-
-            int w = tex.width;
-            int h = tex.height;
-            var pixels = tex.GetPixels32();
-            var height = new float[w * h];
-            for (int i = 0; i < height.Length; i++)
-                height[i] = pixels[i].r * 0.299f + pixels[i].g * 0.587f + pixels[i].b * 0.114f;
-
-            // 轻微模糊，减少贴图噪点造成的法线锯齿
-            var blurred = new float[w * h];
-            for (int y = 0; y < h; y++)
+            bool wasReadable = importer.isReadable;
+            try
             {
-                int ym = Mathf.Max(0, y - 1);
-                int yp = Mathf.Min(h - 1, y + 1);
-                for (int x = 0; x < w; x++)
+                importer.isReadable = true;
+                importer.SaveAndReimport();
+
+                var tex = AssetDatabase.LoadAssetAtPath<Texture2D>(srcPath);
+                if (tex == null) return;
+
+                int w = tex.width;
+                int h = tex.height;
+                var pixels = tex.GetPixels32();
+                var height = new float[w * h];
+                for (int i = 0; i < height.Length; i++)
+                    height[i] = pixels[i].r * 0.299f + pixels[i].g * 0.587f + pixels[i].b * 0.114f;
+
+                // 轻微模糊，减少贴图噪点造成的法线锯齿
+                var blurred = new float[w * h];
+                for (int y = 0; y < h; y++)
                 {
-                    int xm = (x - 1 + w) % w;
-                    int xp = (x + 1) % w;
-                    float sum = height[y * w + x] * 2f;
-                    sum += height[ym * w + x] + height[yp * w + x];
-                    sum += height[y * w + xm] + height[y * w + xp];
-                    blurred[y * w + x] = sum / 6f;
+                    int ym = Mathf.Max(0, y - 1);
+                    int yp = Mathf.Min(h - 1, y + 1);
+                    for (int x = 0; x < w; x++)
+                    {
+                        int xm = (x - 1 + w) % w;
+                        int xp = (x + 1) % w;
+                        float sum = height[y * w + x] * 2f;
+                        sum += height[ym * w + x] + height[yp * w + x];
+                        sum += height[y * w + xm] + height[y * w + xp];
+                        blurred[y * w + x] = sum / 6f;
+                    }
+                }
+
+                var outPixels = new Color32[w * h];
+                for (int y = 0; y < h; y++)
+                {
+                    int ym = Mathf.Max(0, y - 1);
+                    int yp = Mathf.Min(h - 1, y + 1);
+                    for (int x = 0; x < w; x++)
+                    {
+                        int xm = (x - 1 + w) % w;
+                        int xp = (x + 1) % w;
+                        float dx = (blurred[y * w + xp] - blurred[y * w + xm]) * strength;
+                        float dy = (blurred[yp * w + x] - blurred[ym * w + x]) * strength;
+                        Vector3 n = new Vector3(-dx, -dy, 1f).normalized;
+                        outPixels[y * w + x] = new Color32(
+                            (byte)Mathf.Clamp(n.x * 127.5f + 127.5f, 0, 255),
+                            (byte)Mathf.Clamp(n.y * 127.5f + 127.5f, 0, 255),
+                            (byte)Mathf.Clamp(n.z * 127.5f + 127.5f, 0, 255),
+                            255);
+                    }
+                }
+
+                var outTex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+                outTex.SetPixels32(outPixels);
+                outTex.Apply();
+                string dstPath = Generated + "/" + key + "_normal.png";
+                File.WriteAllBytes(dstPath, outTex.EncodeToPNG());
+                Object.DestroyImmediate(outTex);
+
+                AssetDatabase.ImportAsset(dstPath, ImportAssetOptions.ForceSynchronousImport);
+                Debug.Log("[SolarWanderer] 已生成法线贴图: " + dstPath);
+            }
+            finally
+            {
+                // 无论生成成功或异常，都恢复原始 CPU Read/Write 设置，避免构建保留额外副本。
+                if (importer != null && importer.isReadable != wasReadable)
+                {
+                    importer.isReadable = wasReadable;
+                    importer.SaveAndReimport();
                 }
             }
+        }
 
-            var outPixels = new Color32[w * h];
-            for (int y = 0; y < h; y++)
+        [MenuItem("Solar Wanderer/Generate Approximate Roughness", priority = 22)]
+        public static void GenerateApproximateRoughnessMaps()
+        {
+            // 仅从现有艺术化反照率推断，不是真实海陆/地质测绘数据。
+            GenerateApproximateRoughness("earth", true);
+            GenerateApproximateRoughness("mars", false);
+            GenerateApproximateRoughness("moon", false);
+            GenerateApproximateRoughness("pluto", false);
+            AssetDatabase.Refresh();
+        }
+
+        static void GenerateApproximateRoughness(string key, bool earthOcean)
+        {
+            string srcPath = null;
+            foreach (var ext in new[] { ".jpg", ".png", ".jpeg" })
             {
-                int ym = Mathf.Max(0, y - 1);
-                int yp = Mathf.Min(h - 1, y + 1);
-                for (int x = 0; x < w; x++)
+                string candidate = Generated + "/" + key + "_albedo" + ext;
+                if (File.Exists(candidate)) { srcPath = candidate; break; }
+            }
+            if (srcPath == null) return;
+
+            var importer = AssetImporter.GetAtPath(srcPath) as TextureImporter;
+            if (importer == null) return;
+            bool wasReadable = importer.isReadable;
+            try
+            {
+                importer.isReadable = true;
+                importer.SaveAndReimport();
+                var tex = AssetDatabase.LoadAssetAtPath<Texture2D>(srcPath);
+                if (tex == null) return;
+                var source = tex.GetPixels32();
+                var output = new Color32[source.Length];
+                for (int i = 0; i < source.Length; i++)
                 {
-                    int xm = (x - 1 + w) % w;
-                    int xp = (x + 1) % w;
-                    float dx = (blurred[y * w + xp] - blurred[y * w + xm]) * strength;
-                    float dy = (blurred[yp * w + x] - blurred[ym * w + x]) * strength;
-                    Vector3 n = new Vector3(-dx, -dy, 1f).normalized;
-                    outPixels[y * w + x] = new Color32(
-                        (byte)Mathf.Clamp(n.x * 127.5f + 127.5f, 0, 255),
-                        (byte)Mathf.Clamp(n.y * 127.5f + 127.5f, 0, 255),
-                        (byte)Mathf.Clamp(n.z * 127.5f + 127.5f, 0, 255),
-                        255);
+                    Color32 c = source[i];
+                    float r = c.r / 255f, g = c.g / 255f, b = c.b / 255f;
+                    float roughness = 0.91f;
+                    if (earthOcean)
+                    {
+                        float ocean = Mathf.Clamp01((b - Mathf.Max(r, g) * 0.82f) * 5.5f);
+                        float ice = Mathf.Clamp01((Mathf.Min(r, g, b) - 0.68f) * 4f);
+                        roughness = Mathf.Lerp(0.88f, 0.34f, ocean);
+                        roughness = Mathf.Lerp(roughness, 0.72f, ice);
+                    }
+                    else if (key == "pluto")
+                    {
+                        float ice = Mathf.Clamp01((Mathf.Min(r, g, b) - 0.62f) * 3f);
+                        roughness = Mathf.Lerp(0.9f, 0.64f, ice);
+                    }
+                    byte value = (byte)Mathf.RoundToInt(Mathf.Clamp01(roughness) * 255f);
+                    output[i] = new Color32(value, value, value, 255);
+                }
+                var roughnessTexture = new Texture2D(tex.width, tex.height, TextureFormat.RGBA32, false);
+                roughnessTexture.SetPixels32(output);
+                roughnessTexture.Apply();
+                string dstPath = Generated + "/" + key + "_roughness.png";
+                File.WriteAllBytes(dstPath, roughnessTexture.EncodeToPNG());
+                Object.DestroyImmediate(roughnessTexture);
+                AssetDatabase.ImportAsset(dstPath, ImportAssetOptions.ForceSynchronousImport);
+                Debug.Log("[SolarWanderer] 已生成近似粗糙度: " + dstPath);
+            }
+            finally
+            {
+                if (importer.isReadable != wasReadable)
+                {
+                    importer.isReadable = wasReadable;
+                    importer.SaveAndReimport();
                 }
             }
-
-            var outTex = new Texture2D(w, h, TextureFormat.RGBA32, false);
-            outTex.SetPixels32(outPixels);
-            outTex.Apply();
-            string dstPath = Generated + "/" + key + "_normal.png";
-            File.WriteAllBytes(dstPath, outTex.EncodeToPNG());
-            Object.DestroyImmediate(outTex);
-
-            importer.isReadable = false;
-            importer.SaveAndReimport();
-            AssetDatabase.ImportAsset(dstPath, ImportAssetOptions.ForceSynchronousImport);
-            Debug.Log("[SolarWanderer] 已生成法线贴图: " + dstPath);
         }
 
         static void CreateFontAsset()

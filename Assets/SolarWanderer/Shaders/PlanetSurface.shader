@@ -6,6 +6,15 @@ Shader "Solar/PlanetSurface"
         _NightMap ("Night Lights", 2D) = "black" {}
         _BumpMap ("Normal", 2D) = "bump" {}
         _BumpScale ("Normal Scale", Float) = 1
+        _NormalLodFade ("Normal Distance Fade", Range(0,1)) = 1
+        _RoughnessMap ("Roughness", 2D) = "white" {}
+        _UseRoughnessMap ("Use Roughness Map", Float) = 0
+        _DetailNormalMap ("Detail Normal", 2D) = "bump" {}
+        _DetailTiling ("Detail Tiling", Float) = 24
+        _DetailStrength ("Detail Strength", Range(0,2)) = 0
+        _DetailFadeDistance ("Detail Fade Distance", Float) = 22
+        _DetailFade ("Detail Fade", Range(0,1)) = 0
+        _SurfaceType ("Surface Type", Float) = 0
         _Tint ("Tint", Color) = (1,1,1,1)
         _Smoothness ("Smoothness", Range(0,1)) = 0.05
         _SpecStrength ("Specular", Float) = 0
@@ -38,13 +47,23 @@ Shader "Solar/PlanetSurface"
             TEXTURE2D(_BaseMap);   SAMPLER(sampler_BaseMap);
             TEXTURE2D(_NightMap);  SAMPLER(sampler_NightMap);
             TEXTURE2D(_BumpMap);   SAMPLER(sampler_BumpMap);
+            TEXTURE2D(_RoughnessMap); SAMPLER(sampler_RoughnessMap);
+            TEXTURE2D(_DetailNormalMap); SAMPLER(sampler_DetailNormalMap);
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _BaseMap_ST;
                 float4 _NightMap_ST;
                 float4 _BumpMap_ST;
+                float4 _RoughnessMap_ST;
                 float4 _Tint;
                 float _BumpScale;
+                float _NormalLodFade;
+                float _UseRoughnessMap;
+                float _DetailTiling;
+                float _DetailStrength;
+                float _DetailFadeDistance;
+                float _DetailFade;
+                float _SurfaceType;
                 float _Smoothness;
                 float _SpecStrength;
                 float _Shininess;
@@ -77,6 +96,8 @@ Shader "Solar/PlanetSurface"
                 float3 normalWS : TEXCOORD2;
                 float3 tangentWS : TEXCOORD3;
                 float3 bitangentWS : TEXCOORD4;
+                float3 positionOS : TEXCOORD5;
+                float3 normalOS : TEXCOORD6;
             };
 
             Varyings vert(Attributes input)
@@ -89,6 +110,8 @@ Shader "Solar/PlanetSurface"
                 o.normalWS = nrm.normalWS;
                 o.tangentWS = nrm.tangentWS;
                 o.bitangentWS = nrm.bitangentWS;
+                o.positionOS = input.positionOS.xyz;
+                o.normalOS = input.normalOS;
                 o.uv = TRANSFORM_TEX(input.uv, _BaseMap);
                 return o;
             }
@@ -104,14 +127,39 @@ Shader "Solar/PlanetSurface"
                 float3 L = normalize(_SolarSunPos.xyz - input.positionWS);
                 float3 N = normalize(input.normalWS);
 
-                float3 nTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, input.uv), _BumpScale);
+                float3 nTS = UnpackNormalScale(
+                    SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, input.uv),
+                    _BumpScale * _NormalLodFade);
                 N = normalize(nTS.x * input.tangentWS + nTS.y * input.bitangentWS + nTS.z * N);
+
+                // 近景细节采用对象空间三平面映射，避免经纬度球面在两极的 UV 拉伸。
+                if (_DetailStrength > 0.001 && _DetailFade > 0.001)
+                {
+                    float3 blend = pow(abs(normalize(input.normalOS)), 4.0);
+                    blend /= max(dot(blend, float3(1, 1, 1)), 0.0001);
+                    float2 uvX = input.positionOS.zy * _DetailTiling;
+                    float2 uvY = input.positionOS.xz * _DetailTiling;
+                    float2 uvZ = input.positionOS.xy * _DetailTiling;
+                    float3 nx = UnpackNormalScale(SAMPLE_TEXTURE2D(_DetailNormalMap, sampler_DetailNormalMap, uvX), _DetailStrength);
+                    float3 ny = UnpackNormalScale(SAMPLE_TEXTURE2D(_DetailNormalMap, sampler_DetailNormalMap, uvY), _DetailStrength);
+                    float3 nz = UnpackNormalScale(SAMPLE_TEXTURE2D(_DetailNormalMap, sampler_DetailNormalMap, uvZ), _DetailStrength);
+                    float2 detailXY = nx.xy * blend.x + ny.xy * blend.y + nz.xy * blend.z;
+                    nTS.xy += detailXY * _DetailFade;
+                    nTS = normalize(nTS);
+                    N = normalize(nTS.x * input.tangentWS + nTS.y * input.bitangentWS + nTS.z * N);
+                }
 
                 float4 albedoSample = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv);
                 float3 albedo = albedoSample.rgb * _Tint.rgb;
                 float ocean = 1.0;
                 if (_UseAlphaAsMask > 0.5)
                     ocean = saturate((albedoSample.b - albedoSample.r * 1.05) * 4.0);
+
+                float roughness = 1.0 - _Smoothness;
+                if (_UseRoughnessMap > 0.5)
+                    roughness = saturate(SAMPLE_TEXTURE2D(_RoughnessMap, sampler_RoughnessMap, input.uv).r);
+                float smoothness = saturate(1.0 - roughness);
+                float specStrength = _SpecStrength * lerp(0.35, 1.0, smoothness);
 
                 float ndl = dot(N, L);
                 float soft = max(_Terminator, 0.002);
@@ -123,7 +171,8 @@ Shader "Solar/PlanetSurface"
 
                 // 海面高光
                 float3 H = normalize(L + V);
-                float spec = pow(saturate(dot(N, H)), _Shininess) * _SpecStrength * ocean * lit;
+                float shininess = lerp(_Shininess * 0.35, _Shininess, smoothness);
+                float spec = pow(saturate(dot(N, H)), shininess) * specStrength * ocean * lit;
                 float3 F0 = float3(0.06, 0.08, 0.1);
                 color += FresnelSchlick(F0, saturate(dot(N, H))) * spec * sun;
 

@@ -396,7 +396,7 @@ namespace SolarWanderer
             go.transform.SetParent(PlayerRig.Root, false);
             go.transform.localPosition = CockpitScreens.OrbPos;
             go.transform.localScale = Vector3.one * CockpitScreens.OrbRadius;
-            go.GetComponent<MeshFilter>().sharedMesh = MeshFactory.UnitSphereMid;
+            go.GetComponent<MeshFilter>().sharedMesh = MeshFactory.UnitSphereTiny;
             var renderer = go.GetComponent<MeshRenderer>();
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             renderer.receiveShadows = false;

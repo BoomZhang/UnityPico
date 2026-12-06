@@ -2,8 +2,169 @@ using UnityEngine;
 
 namespace SolarWanderer
 {
+    public enum BodySurfaceType
+    {
+        Rocky,
+        CloudShrouded,
+        GasGiant,
+        IceGiant,
+        Star,
+        SmallRock,
+        IcyMoon
+    }
+
+    /// <summary>独立于 BodyDefinition 天文数据的视觉参数。</summary>
+    [System.Serializable]
+    public class BodyVisualProfile
+    {
+        public string BodyId;
+        public BodySurfaceType SurfaceType;
+        public string AlbedoKey;
+        public string NormalKey;
+        public string RoughnessKey;
+        public string DetailNormalKey;
+        public float NormalStrength = 1f;
+        public float DetailStrength;
+        public float DetailTiling = 24f;
+        public float DetailStartRadii = 5f;
+        public float DetailEndRadii = 22f;
+        public float AtmosphereStrength;
+        public float CloudRotationSpeed = 0.6f;
+        public int PreferredTextureSize = 2048;
+        public int MinimumLod;
+        public int MaximumLod = 4;
+        public bool AllowParallax;
+        public bool AllowSurfaceStorms;
+        public bool DisableTerrainNormals;
+    }
+
     public static class SolarMaterials
     {
+        static readonly System.Collections.Generic.Dictionary<string, BodyVisualProfile> Profiles =
+            new System.Collections.Generic.Dictionary<string, BodyVisualProfile>();
+
+        public static BodyVisualProfile GetVisualProfile(BodyDefinition def)
+        {
+            if (def == null) return null;
+            if (Profiles.TryGetValue(def.Id, out var cached)) return cached;
+
+            var p = new BodyVisualProfile
+            {
+                BodyId = def.Id,
+                AlbedoKey = def.Id,
+                NormalKey = def.Id,
+                PreferredTextureSize = def.Type == BodyType.Moon ? 1024 : 2048
+            };
+
+            switch (def.Id)
+            {
+                case "sun":
+                    p.SurfaceType = BodySurfaceType.Star;
+                    p.NormalStrength = 0f;
+                    p.DisableTerrainNormals = true;
+                    break;
+                case "earth":
+                    p.SurfaceType = BodySurfaceType.Rocky;
+                    p.NormalStrength = 0.85f;
+                    p.DetailNormalKey = "rock_detail";
+                    p.DetailStrength = 0.18f;
+                    p.DetailTiling = 36f;
+                    break;
+                case "moon":
+                    p.SurfaceType = BodySurfaceType.Rocky;
+                    p.NormalStrength = 0.8f;
+                    p.DetailNormalKey = "rock_detail";
+                    p.DetailStrength = 0.28f;
+                    p.DetailTiling = 42f;
+                    break;
+                case "mars":
+                    p.SurfaceType = BodySurfaceType.Rocky;
+                    p.NormalStrength = 0.7f;
+                    p.DetailNormalKey = "rock_detail";
+                    p.DetailStrength = 0.2f;
+                    p.DetailTiling = 32f;
+                    break;
+                case "mercury":
+                    p.SurfaceType = BodySurfaceType.Rocky;
+                    p.NormalStrength = 0.9f;
+                    p.DetailNormalKey = "rock_detail";
+                    p.DetailStrength = 0.25f;
+                    p.DetailTiling = 38f;
+                    break;
+                case "venus":
+                    p.SurfaceType = BodySurfaceType.CloudShrouded;
+                    p.NormalStrength = 0f;
+                    p.DisableTerrainNormals = true;
+                    break;
+                case "jupiter":
+                case "saturn":
+                    p.SurfaceType = BodySurfaceType.GasGiant;
+                    p.NormalStrength = 0f;
+                    p.DisableTerrainNormals = true;
+                    p.AllowSurfaceStorms = true;
+                    p.PreferredTextureSize = 2048;
+                    break;
+                case "uranus":
+                case "neptune":
+                    p.SurfaceType = BodySurfaceType.IceGiant;
+                    p.NormalStrength = 0f;
+                    p.DisableTerrainNormals = true;
+                    p.AllowSurfaceStorms = def.Id == "neptune";
+                    break;
+                case "io":
+                    p.SurfaceType = BodySurfaceType.Rocky; // 硫磺火山地貌
+                    p.NormalStrength = 0.35f;
+                    p.PreferredTextureSize = 1024;
+                    break;
+                case "europa":
+                    p.SurfaceType = BodySurfaceType.IcyMoon;
+                    p.NormalStrength = 0.45f;
+                    p.DetailNormalKey = "ice_detail";
+                    p.DetailStrength = 0.12f;
+                    p.DetailTiling = 28f;
+                    p.PreferredTextureSize = 1024;
+                    break;
+                case "titan":
+                    p.SurfaceType = BodySurfaceType.CloudShrouded;
+                    p.NormalStrength = 0f;
+                    p.DisableTerrainNormals = true;
+                    p.PreferredTextureSize = 1024;
+                    break;
+                case "triton":
+                case "pluto":
+                case "ganymede":
+                case "callisto":
+                case "titania":
+                case "oberon":
+                    p.SurfaceType = BodySurfaceType.IcyMoon;
+                    p.NormalStrength = 0.35f;
+                    p.PreferredTextureSize = 1024;
+                    break;
+                case "phobos":
+                case "deimos":
+                    p.SurfaceType = BodySurfaceType.SmallRock;
+                    p.NormalStrength = 0.65f;
+                    p.PreferredTextureSize = 512;
+                    break;
+                default:
+                    p.SurfaceType = def.Type == BodyType.Moon ? BodySurfaceType.SmallRock : BodySurfaceType.Rocky;
+                    break;
+            }
+
+            Profiles[def.Id] = p;
+            return p;
+        }
+
+        public static Texture2D LoadBodyTexture(BodyVisualProfile profile, BodyDefinition def, string suffix)
+        {
+            string key = profile != null && !string.IsNullOrEmpty(profile.AlbedoKey)
+                ? profile.AlbedoKey
+                : def.TextureKey;
+            var tex = LoadTex(key, suffix);
+            if (tex == null && key != def.TextureKey) tex = LoadTex(def.TextureKey, suffix);
+            if (tex == null && def.TextureKey != "moon") tex = LoadTex("moon", suffix);
+            return tex;
+        }
         public static Texture2D LoadTex(string key, string suffix)
         {
             var tex = Resources.Load<Texture2D>("Generated/" + key + "_" + suffix);
@@ -19,16 +180,45 @@ namespace SolarWanderer
 
         public static Material CreatePlanetMaterial(BodyDefinition def)
         {
+            var profile = GetVisualProfile(def);
             var mat = new Material(Find("Solar/PlanetSurface")) { name = def.Id + "_surface" };
-            var albedo = LoadTex(def.TextureKey, "albedo");
+            var albedo = LoadBodyTexture(profile, def, "albedo");
             if (albedo != null) mat.SetTexture("_BaseMap", albedo);
-            var normal = LoadTex(def.TextureKey, "normal");
+            var normalKey = string.IsNullOrEmpty(profile.NormalKey) ? def.Id : profile.NormalKey;
+            var normal = profile.DisableTerrainNormals ? null : LoadTex(normalKey, "normal");
+            if (normal == null && normalKey == def.TextureKey)
+                normal = LoadTex(def.TextureKey, "normal");
             if (normal != null)
             {
                 mat.SetTexture("_BumpMap", normal);
-                mat.SetFloat("_BumpScale", 1.0f);
+                mat.SetFloat("_BumpScale", profile.NormalStrength);
             }
+            else
+            {
+                mat.SetFloat("_BumpScale", 0f);
+                mat.SetFloat("_NormalLodFade", 0f);
+            }
+
+            var roughness = LoadTex(def.Id, "roughness");
+            if (roughness != null)
+            {
+                mat.SetTexture("_RoughnessMap", roughness);
+                mat.SetFloat("_UseRoughnessMap", 1f);
+            }
+
+            if (!string.IsNullOrEmpty(profile.DetailNormalKey))
+            {
+                var detail = LoadTex(profile.DetailNormalKey, "normal");
+                if (detail != null) mat.SetTexture("_DetailNormalMap", detail);
+            }
+            mat.SetFloat("_DetailTiling", profile.DetailTiling);
+            mat.SetFloat("_DetailStrength", profile.DetailStrength);
+            mat.SetFloat("_DetailFadeDistance", profile.DetailEndRadii);
+            mat.SetFloat("_NormalLodFade", 1f);
+            mat.SetFloat("_SurfaceType", (int)profile.SurfaceType);
             mat.SetColor("_Tint", def.Type == BodyType.Moon || def.Type == BodyType.Dwarf ? def.Tint : Color.white);
+            // 只有导入流程明确写入海陆 Mask 时才使用 alpha；当前 generated 反照率不包含该约定。
+            mat.SetFloat("_UseAlphaAsMask", 0f);
 
             float atmo = 0f;
             Color atmoColor = def.Tint;
@@ -43,7 +233,6 @@ namespace SolarWanderer
                     atmo = 0.65f; atmoColor = new Color(0.32f, 0.62f, 1f); night = 1.4f;
                     spec = 0.2f; smooth = 0.55f; terminator = 0.07f;
                     mat.SetFloat("_Shininess", 96f);
-                    mat.SetFloat("_UseAlphaAsMask", 1f);
                     var nightTex = LoadTex("earth", "night");
                     if (nightTex != null) mat.SetTexture("_NightMap", nightTex);
                     break;
@@ -86,6 +275,7 @@ namespace SolarWanderer
             mat.SetFloat("_Smoothness", smooth);
             mat.SetFloat("_Terminator", terminator);
             mat.SetFloat("_Ambient", 0.014f);
+            mat.SetFloat("_AtmoStrength", Mathf.Max(atmo, profile.AtmosphereStrength));
             return mat;
         }
 
