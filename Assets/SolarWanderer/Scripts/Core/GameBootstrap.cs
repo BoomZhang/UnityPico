@@ -75,7 +75,8 @@ namespace SolarWanderer
         {
             RenderSettings.skybox = SolarMaterials.CreateStarfieldMaterial();
             RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.02f, 0.026f, 0.04f);
+            RenderSettings.ambientLight = new Color(0.105f, 0.125f, 0.155f);
+            RenderSettings.reflectionIntensity = 0.65f;
             RenderSettings.fog = false;
 
             Light sunLight = null;

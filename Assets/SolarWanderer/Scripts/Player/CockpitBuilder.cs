@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -20,11 +21,13 @@ namespace SolarWanderer
 
         public static void Build(Transform root)
         {
-            var model = Resources.Load<GameObject>("Models/Cockpit");
+            var model = Resources.Load<GameObject>("Models/Cockpit_Refined");
+            bool refined = model != null;
+            if (model == null) model = Resources.Load<GameObject>("Models/Cockpit");
             if (model != null)
             {
                 var instance = Object.Instantiate(model, root, false);
-                instance.name = "Cockpit";
+                instance.name = refined ? "Cockpit Refined" : "Cockpit";
                 instance.transform.localPosition = new Vector3(0f, 0f, 0.4f);
                 instance.transform.localRotation = Quaternion.identity;
                 instance.transform.localScale = Vector3.one * 1.08f;
@@ -41,12 +44,16 @@ namespace SolarWanderer
                 StripColliders(instance);
                 ApplyMaterials(instance);
                 BuildCabinExtras(instance.transform, root);
+                FinalizeStaticCockpit(instance);
+                AddReflectionProbe(root);
                 AddInteriorLight(root);
                 return;
             }
 
             BuildProcedural(root);
             BuildCabinExtras(Current.transform, root);
+            FinalizeStaticCockpit(Current);
+            AddReflectionProbe(root);
             AddInteriorLight(root);
         }
 
@@ -67,45 +74,43 @@ namespace SolarWanderer
 
         static void ApplyMaterials(GameObject go)
         {
-            var metal = MakeMaterial("Cockpit_Metal", new Color(0.09f, 0.11f, 0.14f), 0.82f, 0.36f);
-            var dark = MakeMaterial("Cockpit_Dark", new Color(0.035f, 0.045f, 0.06f), 0.4f, 0.5f);
-            var fabric = MakeMaterial("Cockpit_Fabric", new Color(0.05f, 0.06f, 0.075f), 0.05f, 0.7f);
-            var trim = MakeMaterial("Cockpit_Trim", new Color(0.11f, 0.13f, 0.16f), 0.9f, 0.28f);
-            var cyan = MakeEmissive("Cockpit_Cyan", new Color(0.25f, 0.9f, 1f), 2.4f);
-            var gold = MakeEmissive("Cockpit_Gold", new Color(1f, 0.72f, 0.3f), 1.8f);
-            var screen = MakeEmissive("Cockpit_Screen", new Color(0.06f, 0.22f, 0.38f), 0.7f);
-
-            foreach (var renderer in go.GetComponentsInChildren<Renderer>())
+            foreach (var renderer in go.GetComponentsInChildren<Renderer>(true))
             {
                 var mats = renderer.sharedMaterials;
-                bool changed = false;
                 for (int i = 0; i < mats.Length; i++)
                 {
                     var mat = mats[i];
                     if (mat == null) continue;
                     string n = mat.name.ToLowerInvariant();
-                    Material replacement;
-                    if (n.Contains("screen"))
-                        replacement = screen;
-                    else if (n.Contains("emissive") || n.Contains("glow") || n.Contains("light"))
-                        replacement = n.Contains("gold") || n.Contains("amber") || n.Contains("warm") ? gold : cyan;
-                    else if (n.Contains("fabric") || n.Contains("seat") || n.Contains("cushion"))
-                        replacement = fabric;
-                    else if (n.Contains("trim") || n.Contains("chrome") || n.Contains("rail"))
-                        replacement = trim;
-                    else if (n.Contains("dark") || n.Contains("floor"))
-                        replacement = dark;
-                    else
-                        replacement = metal;
+                    string key;
+                    if (n.Contains("screen")) key = "Screen";
+                    else if (n.Contains("gold") || n.Contains("amber") || n.Contains("warm")) key = "Gold";
+                    else if (n.Contains("emissive") || n.Contains("glow") || n.Contains("light") || n.Contains("cyan")) key = "Cyan";
+                    else if (n.Contains("stitch")) key = "Stitch";
+                    else if (n.Contains("mark")) key = "Markings";
+                    else if (n.Contains("rubber")) key = "Rubber";
+                    else if (n.Contains("seat insert")) key = "Seat";
+                    else if (n.Contains("fabric") || n.Contains("seat") || n.Contains("cushion")) key = "Fabric";
+                    else if (n.Contains("panel")) key = "Panel";
+                    else if (n.Contains("trim") || n.Contains("chrome") || n.Contains("rail")) key = "Trim";
+                    else if (n.Contains("dark") || n.Contains("floor")) key = "Dark";
+                    else key = "Metal";
+
+                    var replacement = Resources.Load<Material>("Cockpit/Cockpit_" + key);
                     if (replacement != null) mats[i] = replacement;
-                    changed = true;
                 }
-                if (changed) renderer.sharedMaterials = mats;
+                renderer.sharedMaterials = mats;
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
             }
         }
 
         static Material MakeMaterial(string name, Color color, float metallic, float smoothness)
         {
+            string key = name.Substring(name.LastIndexOf('_') + 1);
+            var persistent = Resources.Load<Material>("Cockpit/Cockpit_" + key);
+            if (persistent != null) return persistent;
+
             var mat = new Material(Shader.Find("Universal Render Pipeline/Lit")) { name = name };
             mat.SetColor("_BaseColor", color);
             mat.SetFloat("_Metallic", metallic);
@@ -115,6 +120,10 @@ namespace SolarWanderer
 
         static Material MakeEmissive(string name, Color color, float intensity)
         {
+            string key = name.Contains("Warm") ? "Gold" : name.Contains("Screen") ? "Screen" : "Cyan";
+            var persistent = Resources.Load<Material>("Cockpit/Cockpit_" + key);
+            if (persistent != null) return persistent;
+
             var mat = new Material(Shader.Find("Universal Render Pipeline/Lit")) { name = name };
             mat.SetColor("_BaseColor", new Color(color.r * 0.25f, color.g * 0.25f, color.b * 0.25f));
             mat.SetFloat("_Metallic", 0.2f);
@@ -125,6 +134,89 @@ namespace SolarWanderer
             return mat;
         }
 
+        /// <summary>
+        /// Merge static cockpit submeshes in ship-local space. Unlike static batching
+        /// that bakes world positions, these meshes continue to follow the ship root.
+        /// </summary>
+        static void FinalizeStaticCockpit(GameObject cockpit)
+        {
+            var filters = cockpit.GetComponentsInChildren<MeshFilter>(true);
+            var groups = new Dictionary<Material, List<CombineInstance>>();
+            var renderersByGroup = new Dictionary<Material, List<MeshRenderer>>();
+            var cockpitTransform = cockpit.transform;
+
+            foreach (var filter in filters)
+            {
+                if (filter.sharedMesh == null) continue;
+                var renderer = filter.GetComponent<MeshRenderer>();
+                if (renderer == null || !renderer.enabled) continue;
+                var materials = renderer.sharedMaterials;
+                if (materials.Length != 1 || materials[0] == null) continue;
+                if (!filter.sharedMesh.isReadable) continue;
+
+                if (!groups.TryGetValue(materials[0], out var list))
+                {
+                    list = new List<CombineInstance>();
+                    groups.Add(materials[0], list);
+                    renderersByGroup.Add(materials[0], new List<MeshRenderer>());
+                }
+                list.Add(new CombineInstance
+                {
+                    mesh = filter.sharedMesh,
+                    subMeshIndex = 0,
+                    transform = cockpitTransform.worldToLocalMatrix * renderer.transform.localToWorldMatrix
+                });
+                renderersByGroup[materials[0]].Add(renderer);
+            }
+
+            int merged = 0;
+            foreach (var pair in groups)
+            {
+                if (pair.Value.Count < 2) continue;
+                foreach (var source in renderersByGroup[pair.Key]) source.enabled = false;
+                var mesh = new Mesh { name = "CockpitMerged_" + pair.Key.name };
+                mesh.indexFormat = IndexFormat.UInt32;
+                mesh.CombineMeshes(pair.Value.ToArray(), true, true, false);
+                mesh.RecalculateBounds();
+                var go = new GameObject("Merged_" + pair.Key.name);
+                go.transform.SetParent(cockpitTransform, false);
+                var filter = go.AddComponent<MeshFilter>();
+                filter.sharedMesh = mesh;
+                var renderer = go.AddComponent<MeshRenderer>();
+                renderer.sharedMaterial = pair.Key;
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+                renderer.lightProbeUsage = LightProbeUsage.Off;
+                renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbes;
+                merged++;
+            }
+            Debug.Log("[SolarWanderer] Cockpit static merge: " + merged + " material batches.");
+        }
+
+        static void AddReflectionProbe(Transform root)
+        {
+            var go = new GameObject("Cockpit Reflection Probe");
+            go.transform.SetParent(root, false);
+            go.transform.localPosition = new Vector3(0f, 1.55f, 0.15f);
+            var probe = go.AddComponent<ReflectionProbe>();
+            probe.mode = ReflectionProbeMode.Realtime;
+            probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
+            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.AllFacesAtOnce;
+            probe.resolution = 128;
+            probe.size = new Vector3(3.4f, 2.5f, 3.1f);
+            probe.center = Vector3.zero;
+            probe.nearClipPlane = 0.08f;
+            probe.farClipPlane = 8f;
+            probe.intensity = 1.05f;
+            probe.boxProjection = true;
+            probe.cullingMask = 1 << gameObjectLayer;
+            probe.clearFlags = ReflectionProbeClearFlags.Skybox;
+            probe.RenderProbe();
+        }
+
+        // Cabin geometry is on the default layer; keep the probe limited to it.
+        const int gameObjectLayer = 0;
+
         static void AddInteriorLight(Transform root)
         {
             var lightGo = new GameObject("Cockpit Interior Light");
@@ -133,7 +225,7 @@ namespace SolarWanderer
             var light = lightGo.AddComponent<Light>();
             light.type = LightType.Point;
             light.color = new Color(0.55f, 0.75f, 1f);
-            light.intensity = 0.85f;
+            light.intensity = 1.25f;
             light.range = 3.5f;
             light.shadows = LightShadows.None;
             CurrentLight = lightGo;
@@ -199,43 +291,71 @@ namespace SolarWanderer
                 LocalSize(cockpit, new Vector3(0.07f, 1.2f, 0.07f)), trim);
             pipe.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
 
-            BuildScreenHousings(cockpit, root, metal, cyan);
+            BuildScreenHousings(cockpit, root, metal, trim, dark, cyan);
 
             // 额外舱内灯（随座舱一起隐藏）
             AddCabinLight(cockpit, root, "Rear Cabin Light", new Vector3(0f, 1.95f, -1.05f),
-                new Color(0.45f, 0.72f, 1f), 0.5f, 3f);
+                new Color(0.45f, 0.72f, 1f), 0.75f, 3f);
             AddCabinLight(cockpit, root, "Console Fill Light", new Vector3(0f, 1.55f, 1.2f),
-                new Color(1f, 0.8f, 0.58f), 0.45f, 2.4f);
+                new Color(1f, 0.8f, 0.58f), 0.75f, 2.4f);
             AddCabinLight(cockpit, root, "Console Overhead Light", new Vector3(0f, 1.9f, 1.35f),
-                new Color(0.8f, 0.9f, 1f), 0.35f, 2.2f);
+                new Color(0.8f, 0.9f, 1f), 0.65f, 2.2f);
             AddCabinLight(cockpit, root, "Screen Spill Light", new Vector3(0f, 1.05f, 1.02f),
-                new Color(0.35f, 0.8f, 1f), 0.3f, 1.3f);
+                new Color(0.35f, 0.8f, 1f), 0.42f, 1.3f);
         }
 
         /// <summary>三块屏幕的金属外壳：位于 UI 画布后方，作为屏幕的物理边框。</summary>
-        static void BuildScreenHousings(Transform cockpit, Transform root, Material metal, Material cyan)
+        static void BuildScreenHousings(Transform cockpit, Transform root, Material metal, Material trim,
+            Material dark, Material cyan)
         {
             BuildHousing(cockpit, root, "MainScreen", CockpitScreens.MainPos, CockpitScreens.MainEuler,
-                CockpitScreens.MainSize, metal, cyan);
+                CockpitScreens.MainSize, metal, trim, dark, cyan);
             BuildHousing(cockpit, root, "LeftScreen", CockpitScreens.LeftPos, CockpitScreens.LeftEuler,
-                CockpitScreens.SideSize, metal, cyan);
+                CockpitScreens.SideSize, metal, trim, dark, cyan);
             BuildHousing(cockpit, root, "RightScreen", CockpitScreens.RightPos, CockpitScreens.RightEuler,
-                CockpitScreens.SideSize, metal, cyan);
+                CockpitScreens.SideSize, metal, trim, dark, cyan);
         }
 
         static void BuildHousing(Transform cockpit, Transform root, string name, Vector3 pos, Vector3 euler,
-            Vector2 size, Material metal, Material cyan)
+            Vector2 size, Material metal, Material trim, Material dark, Material cyan)
         {
             Quaternion rot = Quaternion.Euler(euler);
             Vector3 forward = rot * Vector3.forward;
             Vector3 up = rot * Vector3.up;
+            Vector3 right = rot * Vector3.right;
             float w = size.x * CockpitScreens.Scale;
             float h = size.y * CockpitScreens.Scale;
 
-            AddBox(cockpit, root, name + "Housing", pos + forward * 0.028f,
-                new Vector3(w + 0.07f, h + 0.07f, 0.03f), euler, metal);
-            AddBox(cockpit, root, name + "Glow", pos + forward * 0.012f - up * (h * 0.5f + 0.022f),
-                new Vector3(w * 0.6f, 0.008f, 0.012f), euler, cyan);
+            bool sideScreen = name.Contains("LeftScreen") || name.Contains("RightScreen");
+            float housingPad = sideScreen ? 0.105f : 0.075f;
+            AddBox(cockpit, root, name + "Housing", pos + forward * 0.034f,
+                new Vector3(w + housingPad, h + housingPad, 0.042f), euler, metal);
+            AddBox(cockpit, root, name + "Recess", pos + forward * 0.010f,
+                new Vector3(w + 0.038f, h + 0.038f, 0.018f), euler,
+                MakeMaterial("Cabin_Rubber", new Color(0.015f, 0.02f, 0.028f), 0f, 0.65f));
+
+            // Four narrow bezel rails sit just ahead of the UI plane, outside its text area.
+            float rail = sideScreen ? 0.035f : 0.018f;
+            Material bezelMaterial = sideScreen ? trim : metal;
+            for (int s = -1; s <= 1; s += 2)
+            {
+                AddBox(cockpit, root, name + "BezelV_" + s,
+                    pos + right * s * (w * 0.5f + rail * 0.35f) + forward * 0.006f,
+                    new Vector3(rail, h + rail * 2.4f, 0.026f), euler, bezelMaterial);
+                AddBox(cockpit, root, name + "BezelH_" + s,
+                    pos + up * s * (h * 0.5f + rail * 0.35f) + forward * 0.006f,
+                    new Vector3(w + rail * 2.4f, rail, 0.026f), euler, bezelMaterial);
+            }
+
+            if (sideScreen)
+            {
+                AddBox(cockpit, root, name + "TopHood", pos + up * (h * 0.5f + 0.066f) + forward * 0.005f,
+                    new Vector3(w + 0.15f, 0.045f, 0.105f), euler, dark);
+                AddBox(cockpit, root, name + "BottomSpine", pos - up * (h * 0.5f + 0.075f) + forward * 0.025f,
+                    new Vector3(w + 0.11f, 0.038f, 0.075f), euler, metal);
+            }
+            AddBox(cockpit, root, name + "Glow", pos + forward * 0.018f - up * (h * 0.5f + 0.052f),
+                new Vector3(w * 0.52f, 0.006f, 0.008f), euler, cyan);
         }
 
         static GameObject AddShape(Shape shape, Transform cockpit, Transform root, string name,
